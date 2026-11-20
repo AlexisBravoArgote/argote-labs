@@ -1,6 +1,6 @@
 -- Pedidos de kits (limpieza, anestesia/aislamiento, resinas) del portal Doctor a Logística.
--- Ejecutar en Supabase SQL Editor.
--- Después: Database > Replication > habilitar Realtime para kit_orders.
+-- Ejecutar en Supabase SQL Editor. Se puede volver a ejecutar completo sin problema.
+-- Al final del script se activa Realtime para kit_orders.
 
 CREATE TABLE IF NOT EXISTS public.kit_orders (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -91,3 +91,17 @@ CREATE POLICY "kit_orders_delete_admin"
             WHERE p.id = auth.uid() AND p.role = 'admin'
         )
     );
+
+-- Realtime: pedidos y notificaciones en vivo.
+-- REPLICA IDENTITY FULL hace que los UPDATE traigan el estado anterior (para avisar solo cuando cambia el status).
+ALTER TABLE public.kit_orders REPLICA IDENTITY FULL;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'kit_orders'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.kit_orders;
+    END IF;
+END $$;

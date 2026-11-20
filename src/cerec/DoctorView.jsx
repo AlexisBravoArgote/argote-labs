@@ -5,6 +5,7 @@ import ModalEnviarTrabajo from "./ModalEnviarTrabajo";
 import EnviarTrabajoCerecCta from "./EnviarTrabajoCerecCta";
 import DoctorTrabajoCard from "./DoctorTrabajoCard";
 import PedirKitsTab from "./PedirKitsTab";
+import AvisosKits from "./AvisosKits";
 import DentalCityLogo from "../assets/DentalCity.png";
 
 const TIPOS_TRATAMIENTO = [
@@ -436,6 +437,8 @@ export default function DoctorView({ user, perfil, esAsistenteDental = false }) 
                     ))}
                 </div>
             </nav>
+
+            <AvisosKits modo="doctor" userId={user?.id} onVerPedidos={() => setVista("kits")} />
 
             <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6">
                 {error && <div className="text-red-600 mb-4 bg-red-50 border border-red-200 rounded-xl p-3">{error}</div>}
