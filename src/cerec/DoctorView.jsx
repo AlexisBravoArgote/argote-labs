@@ -4,6 +4,7 @@ import LogisticaTrabajoControl from "./LogisticaTrabajoControl";
 import ModalEnviarTrabajo from "./ModalEnviarTrabajo";
 import EnviarTrabajoCerecCta from "./EnviarTrabajoCerecCta";
 import DoctorTrabajoCard from "./DoctorTrabajoCard";
+import PedirKitsTab from "./PedirKitsTab";
 import DentalCityLogo from "../assets/DentalCity.png";
 
 const TIPOS_TRATAMIENTO = [
@@ -395,6 +396,7 @@ export default function DoctorView({ user, perfil, esAsistenteDental = false }) 
                                     { v: "trabajos", label: "Mis Trabajos" },
                                     { v: "calendario", label: "Mi Calendario" },
                                     { v: "inventario", label: "Inventario CEREC" },
+                                    { v: "kits", label: "Pedir Kits" },
                                 ].map((tab) => (
                                     <button
                                         key={tab.v}
@@ -422,6 +424,7 @@ export default function DoctorView({ user, perfil, esAsistenteDental = false }) 
                         { v: "trabajos", label: "Trabajos" },
                         { v: "calendario", label: "Calendario" },
                         { v: "inventario", label: "Inventario" },
+                        { v: "kits", label: "Kits" },
                     ].map((tab) => (
                         <button
                             key={tab.v}
@@ -837,6 +840,10 @@ export default function DoctorView({ user, perfil, esAsistenteDental = false }) 
                     </div>
                 )}
                 
+                {vista === "kits" && (
+                    <PedirKitsTab user={user} perfil={perfil} esAsistenteDental={esAsistenteDental} />
+                )}
+
                 {vista === "calendario" && (
                     <DoctorCalendario
                         trabajos={trabajos}

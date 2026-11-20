@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo } from "react";
 import { supabase } from "../supabase";
 import DentalCityLogo from "../assets/DentalCity.png";
 import Inventario from "./Inventario";
+import PedidosKitsLogistica from "./PedidosKitsLogistica";
 
 // ─── Modal para agregar/editar item ────────────────────────────────
 function ItemModal({ item, categories, onClose, onSave }) {
@@ -362,6 +363,15 @@ export default function LogisticaView({ user, perfil }) {
     const [modalItem, setModalItem] = useState(null); // null = cerrado, "new" = nuevo, item = editar
     const [modalMov, setModalMov] = useState(null);   // item para movimiento
     const [paginaMovs, setPaginaMovs] = useState(1);
+    const [kitsPendientes, setKitsPendientes] = useState(0);
+
+    async function contarKitsPendientes() {
+        const { count } = await supabase
+            .from("kit_orders")
+            .select("id", { count: "exact", head: true })
+            .eq("status", "pendiente");
+        setKitsPendientes(count || 0);
+    }
 
     // ─── Cargar datos ──────────────────────────────────────────────
     async function cargarDatos(options = {}) {
@@ -390,10 +400,12 @@ export default function LogisticaView({ user, perfil }) {
 
     useEffect(() => {
         cargarDatos();
+        contarKitsPendientes();
 
         // Realtime: auto-refresh when logistics data changes
         const channel = supabase
             .channel('logistica-realtime')
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'kit_orders' }, () => contarKitsPendientes())
             .on('postgres_changes', { event: '*', schema: 'public', table: 'logistics_items' }, () => cargarDatos({ silent: true }))
             .on('postgres_changes', { event: '*', schema: 'public', table: 'logistics_movements' }, () => cargarDatos({ silent: true }))
             .on('postgres_changes', { event: '*', schema: 'public', table: 'logistics_categories' }, () => cargarDatos({ silent: true }))
@@ -492,14 +504,18 @@ export default function LogisticaView({ user, perfil }) {
                                     { v: "movimientos", label: "Movimientos", icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" },
                                     { v: "cerec_trabajos", label: "Trabajos CEREC", icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" },
                                     { v: "cerec_historial", label: "Historial CEREC", icon: "M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" },
+                                    { v: "pedidos_kits", label: "Pedidos de Kits", icon: "M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z", badge: kitsPendientes },
                                 ].map(tab => (
                                     <button key={tab.v} onClick={() => setVista(tab.v)}
-                                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all ${vista === tab.v ? "bg-white text-emerald-700 shadow-sm" : "text-gray-600 hover:text-gray-800"
+                                        className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all whitespace-nowrap ${vista === tab.v ? "bg-white text-emerald-700 shadow-sm" : "text-gray-600 hover:text-gray-800"
                                             }`}>
                                         <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d={tab.icon} />
                                         </svg>
                                         {tab.label}
+                                        {tab.badge > 0 && (
+                                            <span className="bg-amber-500 text-white text-xs font-bold rounded-full px-1.5 min-w-[1.25rem] text-center">{tab.badge}</span>
+                                        )}
                                     </button>
                                 ))}
                             </div>
@@ -529,10 +545,14 @@ export default function LogisticaView({ user, perfil }) {
                         { v: "movimientos", label: "Movimientos" },
                         { v: "cerec_trabajos", label: "Trabajos" },
                         { v: "cerec_historial", label: "Hist. CEREC" },
+                        { v: "pedidos_kits", label: "Kits", badge: kitsPendientes },
                     ].map(tab => (
                         <button key={tab.v} onClick={() => setVista(tab.v)}
                             className={`flex-shrink-0 min-w-[4.5rem] px-2 py-3 text-xs font-medium text-center transition-colors ${vista === tab.v ? "text-emerald-700 border-b-2 border-emerald-600 bg-emerald-50/50" : "text-gray-500"}`}>
                             {tab.label}
+                            {tab.badge > 0 && (
+                                <span className="ml-1 bg-amber-500 text-white text-[10px] font-bold rounded-full px-1.5">{tab.badge}</span>
+                            )}
                         </button>
                     ))}
                 </div>
@@ -884,6 +904,8 @@ export default function LogisticaView({ user, perfil }) {
                         puedeCrearTrabajos={false}
                     />
                 )}
+
+                {vista === "pedidos_kits" && <PedidosKitsLogistica user={user} />}
 
                 {/* ─── MOVIMIENTOS (HISTORIAL) ─────────────────── */}
                 {vista === "movimientos" && (
