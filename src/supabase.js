@@ -17,5 +17,8 @@ export const supabase = createClient(
             detectSessionInUrl: true,
             storage: typeof window !== 'undefined' ? window.localStorage : undefined,
         },
+        // Heartbeat en un Web Worker: Chrome/Edge congelan los timers de pestañas en segundo plano
+        // y la conexión realtime se caía cuando el usuario estaba en otra app (ej. exocad).
+        realtime: { worker: true },
     }
 )

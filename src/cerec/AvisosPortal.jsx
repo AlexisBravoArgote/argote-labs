@@ -49,7 +49,8 @@ function sonarAviso() {
 function notificacionNavegador(titulo, cuerpo) {
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     try {
-        const n = new Notification(titulo, { body: cuerpo, icon: "/favicon.png", tag: `${titulo}-${cuerpo}` });
+        // requireInteraction: en Windows la notificación se queda en pantalla hasta que la cierren.
+        const n = new Notification(titulo, { body: cuerpo, icon: "/favicon.png", tag: `${titulo}-${cuerpo}`, requireInteraction: true });
         n.onclick = () => { window.focus(); n.close(); };
     } catch {
         // En móviles sin service worker `new Notification` lanza error; queda el aviso en pantalla.
@@ -68,7 +69,13 @@ export default function AvisosPortal({ modo, userId, onVerTrabajos, onVerKits })
     useEffect(() => {
         if (!userId) return;
 
-        function agregarAviso(tipo, titulo, cuerpo) {
+        const yaAvisados = new Set();
+        let ultimaConexion = null;
+        let activo = true;
+
+        function agregarAviso(clave, tipo, titulo, cuerpo) {
+            if (!activo || yaAvisados.has(clave)) return;
+            yaAvisados.add(clave);
             const id = `${Date.now()}-${Math.random()}`;
             setAvisos((prev) => [...prev, { id, tipo, titulo, cuerpo }].slice(-4));
             setTimeout(() => setAvisos((prev) => prev.filter((a) => a.id !== id)), 12000);
@@ -76,19 +83,52 @@ export default function AvisosPortal({ modo, userId, onVerTrabajos, onVerKits })
             notificacionNavegador(titulo, cuerpo);
         }
 
+        function avisarTrabajoNuevo(job) {
+            if (job.created_by === userId) return;
+            agregarAviso(`job-new-${job.id}`, "trabajo", `Nuevo trabajo · Dr(a). ${job.doctor || "Sin doctor"}`, resumenTrabajo(job));
+        }
+        function avisarKitNuevo(p) {
+            agregarAviso(`kit-new-${p.id}`, "kit", `Nuevo pedido de kits · Dr(a). ${p.doctor_name}`, resumenItemsPedido(p.items));
+        }
+        function avisarTrabajoTerminado(job) {
+            agregarAviso(`job-done-${job.id}`, "trabajo", "¡Tu trabajo está terminado!", resumenTrabajo(job));
+        }
+        function avisarEstadoKit(p) {
+            const titulo = MENSAJES_ESTADO_KIT_DOCTOR[p.status];
+            if (!titulo) return;
+            agregarAviso(`kit-${p.id}-${p.status}`, "kit", titulo, [resumenItemsPedido(p.items), p.notas_logistica].filter(Boolean).join(" · "));
+        }
+
+        // Si la conexión se cayó (PC suspendida, wifi, pestaña congelada), recupera lo que pasó mientras tanto.
+        async function recuperarPerdidos(desde) {
+            if (modo === "logistica" || modo === "staff") {
+                const { data } = await supabase.from("jobs").select("*").gt("created_at", desde).order("created_at");
+                (data || []).forEach(avisarTrabajoNuevo);
+            }
+            if (modo === "logistica") {
+                const { data } = await supabase.from("kit_orders").select("*").gt("created_at", desde).order("created_at");
+                (data || []).forEach(avisarKitNuevo);
+            }
+            if (modo === "doctor") {
+                const { data: jobs } = await supabase
+                    .from("jobs").select("*")
+                    .eq("created_by", userId).eq("status", "completed").gt("completed_at", desde);
+                (jobs || []).forEach(avisarTrabajoTerminado);
+                const { data: kits } = await supabase
+                    .from("kit_orders").select("*")
+                    .eq("created_by", userId).gt("updated_at", desde);
+                (kits || []).forEach(avisarEstadoKit);
+            }
+        }
+
         const channel = supabase.channel(`avisos-${modo}-${userId}`);
 
         if (modo === "logistica" || modo === "staff") {
-            channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "jobs" }, ({ new: job }) => {
-                if (job.created_by === userId) return;
-                agregarAviso("trabajo", `Nuevo trabajo · Dr(a). ${job.doctor || "Sin doctor"}`, resumenTrabajo(job));
-            });
+            channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "jobs" }, ({ new: job }) => avisarTrabajoNuevo(job));
         }
 
         if (modo === "logistica") {
-            channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "kit_orders" }, ({ new: p }) => {
-                agregarAviso("kit", `Nuevo pedido de kits · Dr(a). ${p.doctor_name}`, resumenItemsPedido(p.items));
-            });
+            channel.on("postgres_changes", { event: "INSERT", schema: "public", table: "kit_orders" }, ({ new: p }) => avisarKitNuevo(p));
         }
 
         if (modo === "doctor") {
@@ -100,7 +140,7 @@ export default function AvisosPortal({ modo, userId, onVerTrabajos, onVerKits })
                     if (old?.status === "completed") return;
                     // Sin REPLICA IDENTITY FULL `old` solo trae el id: evitar avisar en ediciones de trabajos ya terminados.
                     if (old?.status === undefined && Date.now() - new Date(job.completed_at).getTime() > 2 * 60 * 1000) return;
-                    agregarAviso("trabajo", "¡Tu trabajo está terminado!", resumenTrabajo(job));
+                    avisarTrabajoTerminado(job);
                 }
             );
             channel.on(
@@ -108,15 +148,32 @@ export default function AvisosPortal({ modo, userId, onVerTrabajos, onVerKits })
                 { event: "UPDATE", schema: "public", table: "kit_orders", filter: `created_by=eq.${userId}` },
                 ({ new: p, old }) => {
                     if (old?.status === p.status) return;
-                    const titulo = MENSAJES_ESTADO_KIT_DOCTOR[p.status];
-                    if (!titulo) return;
-                    agregarAviso("kit", titulo, [resumenItemsPedido(p.items), p.notas_logistica].filter(Boolean).join(" · "));
+                    avisarEstadoKit(p);
                 }
             );
         }
 
-        channel.subscribe();
-        return () => { supabase.removeChannel(channel); };
+        channel.subscribe((status) => {
+            if (status !== "SUBSCRIBED") return;
+            const desde = ultimaConexion;
+            ultimaConexion = new Date().toISOString();
+            if (desde) void recuperarPerdidos(desde);
+        });
+
+        function alVolver() {
+            if (document.visibilityState === "visible" && ultimaConexion) {
+                const desde = ultimaConexion;
+                ultimaConexion = new Date().toISOString();
+                void recuperarPerdidos(desde);
+            }
+        }
+        document.addEventListener("visibilitychange", alVolver);
+
+        return () => {
+            activo = false;
+            document.removeEventListener("visibilitychange", alVolver);
+            supabase.removeChannel(channel);
+        };
     }, [modo, userId]);
 
     async function activarNotificaciones() {
