@@ -942,17 +942,44 @@ export default function Inventario({
     useEffect(() => {
         cargar();
 
-        // Realtime: auto-refresh when inventory data changes
+        // Varios eventos seguidos (insert del trabajo + materiales) se agrupan en una sola recarga.
+        let timerTrabajos = null;
+        function refrescarTrabajos() {
+            clearTimeout(timerTrabajos);
+            timerTrabajos = setTimeout(() => cargarTrabajos({ silent: true }), 300);
+        }
+
+        let conectadoAntes = false;
         const channel = supabase
             .channel('inventario-realtime')
             .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => cargar({ silent: true }))
             .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, () => cargar({ silent: true }))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, () => cargar({ silent: true }))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_materials' }, () => cargar({ silent: true }))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_laboratorista_notes' }, () => cargarTrabajos({ silent: true }))
-            .subscribe();
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, refrescarTrabajos)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_materials' }, refrescarTrabajos)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_laboratorista_notes' }, refrescarTrabajos)
+            .subscribe((status) => {
+                if (status !== 'SUBSCRIBED') return;
+                // Al reconectar (wifi, PC suspendida) recupera los trabajos que llegaron mientras tanto.
+                if (conectadoAntes) refrescarTrabajos();
+                conectadoAntes = true;
+            });
 
-        return () => { supabase.removeChannel(channel); };
+        function alVolverALaPestana() {
+            if (document.visibilityState === 'visible') refrescarTrabajos();
+        }
+        document.addEventListener('visibilitychange', alVolverALaPestana);
+
+        // Respaldo por si algún evento realtime no llega.
+        const intervalo = setInterval(() => {
+            if (document.visibilityState === 'visible') cargarTrabajos({ silent: true });
+        }, 60000);
+
+        return () => {
+            clearTimeout(timerTrabajos);
+            clearInterval(intervalo);
+            document.removeEventListener('visibilitychange', alVolverALaPestana);
+            supabase.removeChannel(channel);
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
