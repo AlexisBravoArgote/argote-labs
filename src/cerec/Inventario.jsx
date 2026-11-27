@@ -6,6 +6,7 @@ import LaboratoristaNotaTrabajo from "./LaboratoristaNotaTrabajo";
 import TareasTab from "./TareasTab";
 import ReporteMensualLab from "./ReporteMensualLab";
 import CerecTrabajoCard from "./CerecTrabajoCard";
+import AvisosPortal from "./AvisosPortal";
 import { temaAccent } from "./cerecTrabajoShared";
 import DentalCityLogo from "../assets/DentalCity.png";
 import { DOCTORES_CEREC } from "./doctoresCerec";
@@ -1539,6 +1540,10 @@ export default function Inventario({
                     ))}
                 </div>
             </nav>
+            )}
+
+            {!integradoEnLogistica && (
+                <AvisosPortal modo="staff" userId={user?.id} onVerTrabajos={() => setSeccion("trabajos")} />
             )}
 
             {/* ─── Main Content ───────────────────────────────────── */}

@@ -3,7 +3,7 @@ import { supabase } from "../supabase";
 import DentalCityLogo from "../assets/DentalCity.png";
 import Inventario from "./Inventario";
 import PedidosKitsLogistica from "./PedidosKitsLogistica";
-import AvisosKits from "./AvisosKits";
+import AvisosPortal from "./AvisosPortal";
 
 // ─── Modal para agregar/editar item ────────────────────────────────
 function ItemModal({ item, categories, onClose, onSave }) {
@@ -559,7 +559,12 @@ export default function LogisticaView({ user, perfil }) {
                 </div>
             </nav>
 
-            <AvisosKits modo="logistica" userId={user?.id} onVerPedidos={() => setVista("pedidos_kits")} />
+            <AvisosPortal
+                modo="logistica"
+                userId={user?.id}
+                onVerTrabajos={() => setVista("cerec_trabajos")}
+                onVerKits={() => setVista("pedidos_kits")}
+            />
 
             {/* Main Content */}
             <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
