@@ -55,8 +55,24 @@ export function etiquetaMes(mesYYYYMM) {
 
 export const SIN_REGISTRO = "Sin registro";
 
+export const ETIQUETA_REPORTE = { error: "Error", falla: "Falla" };
+
+function fechaCorta(iso) {
+    return iso ? new Date(iso).toLocaleDateString("es-MX") : "";
+}
+
+/** "Error: texto (Ana, 3/12/2026) | Falla: texto (Luis, 4/12/2026)" */
+function textoReportes(reportes) {
+    return (reportes ?? [])
+        .map((r) => `${ETIQUETA_REPORTE[r.tipo] || r.tipo}: ${r.descripcion} (${r.reportado_por}, ${fechaCorta(r.fecha)})`)
+        .join(" | ");
+}
+
 export function buildReporteMensual(trabajos, obtenerNombreTratamiento) {
     let totalRestauraciones = 0;
+    let totalConReporte = 0;
+    let totalConError = 0;
+    let totalConFalla = 0;
     const conteosExocad = Object.fromEntries(Object.keys(TIPOS_EXOCAD).map((k) => [k, 0]));
     const grupos = new Map();
     const personas = new Map();
@@ -83,8 +99,15 @@ export function buildReporteMensual(trabajos, obtenerNombreTratamiento) {
             finalizado_por: t.completed_by_name || SIN_REGISTRO,
             completed_at: t.completed_at,
             completed_at_fmt: fecha,
+            reportes: t.reportes ?? [],
+            reportes_texto: textoReportes(t.reportes),
         };
         filasDetalle.push(fila);
+        if (fila.reportes.length > 0) {
+            totalConReporte += 1;
+            if (fila.reportes.some((r) => r.tipo === "error")) totalConError += 1;
+            if (fila.reportes.some((r) => r.tipo === "falla")) totalConFalla += 1;
+        }
 
         if (!personas.has(fila.finalizado_por)) {
             personas.set(fila.finalizado_por, {
@@ -92,11 +115,13 @@ export function buildReporteMensual(trabajos, obtenerNombreTratamiento) {
                 totalTrabajos: 0,
                 restauraciones: 0,
                 exocad: 0,
+                conReporte: 0,
                 trabajos: [],
             });
         }
         const persona = personas.get(fila.finalizado_por);
         persona.totalTrabajos += 1;
+        if (fila.reportes.length > 0) persona.conReporte += 1;
         persona.trabajos.push(fila);
         if (esRestauracion(tipo) || tipo === "otra") persona.restauraciones += contarRestauracionesEnTrabajo(t);
         if (esExocad(tipo)) persona.exocad += 1;
@@ -149,6 +174,9 @@ export function buildReporteMensual(trabajos, obtenerNombreTratamiento) {
 
     return {
         porPersona,
+        totalConReporte,
+        totalConError,
+        totalConFalla,
         totalTrabajos: trabajos.length,
         totalRestauraciones,
         conteosExocad,
@@ -165,9 +193,9 @@ function filasHojaPorGrupos(grupos, unidad) {
     const rows = [];
     for (const grupo of grupos) {
         rows.push([grupo.label, `Total: ${grupo.count} ${unidad}`]);
-        rows.push(["ID paciente", "Piezas", "Doctor", "Finalizado por", "Fecha finalización"]);
+        rows.push(["ID paciente", "Piezas", "Doctor", "Finalizado por", "Fecha finalización", "Error / falla reportado"]);
         for (const t of grupo.trabajos) {
-            rows.push([t.patient_name, t.piezas, t.doctor, t.finalizado_por, t.completed_at_fmt]);
+            rows.push([t.patient_name, t.piezas, t.doctor, t.finalizado_por, t.completed_at_fmt, t.reportes_texto]);
         }
         rows.push([]);
     }
@@ -200,19 +228,49 @@ export async function exportReporteExcel(reporte, mesYYYYMM, etiquetaMesStr) {
         ["Trabajos finalizados por persona"],
         ["Mes", etiquetaMesStr],
         [],
-        ["Persona", "Trabajos finalizados", "Restauraciones (piezas)", "EXOCAD (trabajos)"],
-        ...reporte.porPersona.map((p) => [p.nombre, p.totalTrabajos, p.restauraciones, p.exocad]),
+        ["Persona", "Trabajos finalizados", "Restauraciones (piezas)", "EXOCAD (trabajos)", "Con error / falla"],
+        ...reporte.porPersona.map((p) => [p.nombre, p.totalTrabajos, p.restauraciones, p.exocad, p.conReporte]),
         [],
     ];
     for (const p of reporte.porPersona) {
         personaRows.push([p.nombre, `Total: ${p.totalTrabajos} trabajos`]);
-        personaRows.push(["Tratamiento", "ID paciente", "Piezas", "Doctor", "Fecha finalización"]);
+        personaRows.push(["Tratamiento", "ID paciente", "Piezas", "Doctor", "Fecha finalización", "Error / falla reportado"]);
         for (const t of p.trabajos) {
-            personaRows.push([t.treatment_label, t.patient_name, t.piezas, t.doctor, t.completed_at_fmt]);
+            personaRows.push([t.treatment_label, t.patient_name, t.piezas, t.doctor, t.completed_at_fmt, t.reportes_texto]);
         }
         personaRows.push([]);
     }
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(personaRows), "Por persona");
+
+    const erroresRows = [
+        ["Errores y fallas reportados"],
+        ["Mes", etiquetaMesStr],
+        ["Trabajos con reporte", reporte.totalConReporte],
+        ["Con error", reporte.totalConError],
+        ["Con falla", reporte.totalConFalla],
+        [],
+        ["Tipo", "Descripción", "Reportado por", "Fecha del reporte", "Tratamiento", "ID paciente", "Piezas", "Doctor", "Finalizado por", "Fecha finalización"],
+    ];
+    for (const t of reporte.filasDetalle) {
+        for (const r of t.reportes) {
+            erroresRows.push([
+                ETIQUETA_REPORTE[r.tipo] || r.tipo,
+                r.descripcion,
+                r.reportado_por,
+                fechaCorta(r.fecha),
+                t.treatment_label,
+                t.patient_name,
+                t.piezas,
+                t.doctor,
+                t.finalizado_por,
+                t.completed_at_fmt,
+            ]);
+        }
+    }
+    if (reporte.totalConReporte === 0) erroresRows.push(["Sin errores ni fallas reportados este mes."]);
+    const hojaErrores = XLSX.utils.aoa_to_sheet(erroresRows);
+    hojaErrores["!cols"] = [8, 60, 18, 14, 22, 16, 12, 14, 18, 20].map((wch) => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, hojaErrores, "Errores");
 
     XLSX.writeFile(wb, `reporte-laboratorio-${mesYYYYMM}.xlsx`);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { supabase } from "../supabase";
 import {
     buildReporteMensual,
@@ -6,6 +6,7 @@ import {
     exportReporteExcel,
     rangoMes,
     SIN_REGISTRO,
+    ETIQUETA_REPORTE,
 } from "./reporteMensualUtils";
 
 function mesActual() {
@@ -49,17 +50,46 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
                 return;
             }
 
-            const ids = [...new Set((data ?? []).map((t) => t.completed_by).filter(Boolean))];
+            const jobIds = (data ?? []).map((t) => t.id);
+            const reportes = [];
+            // `.in()` va por query string: en lotes para no romper la URL en meses con muchos trabajos.
+            for (let i = 0; i < jobIds.length; i += 80) {
+                const { data: lote } = await supabase
+                    .from("job_reports")
+                    .select("id, job_id, report_type, description, reported_by, created_at")
+                    .in("job_id", jobIds.slice(i, i + 80))
+                    .order("created_at", { ascending: true });
+                reportes.push(...(lote ?? []));
+            }
+            if (cancelado) return;
+
+            const ids = [...new Set([
+                ...(data ?? []).map((t) => t.completed_by),
+                ...reportes.map((r) => r.reported_by),
+            ].filter(Boolean))];
             const { data: perfiles } = ids.length
                 ? await supabase.from("profiles").select("id, full_name").in("id", ids)
                 : { data: [] };
             if (cancelado) return;
 
             const nombres = new Map((perfiles ?? []).map((p) => [p.id, p.full_name || "Sin nombre"]));
+            const reportesPorTrabajo = new Map();
+            for (const r of reportes) {
+                if (!reportesPorTrabajo.has(r.job_id)) reportesPorTrabajo.set(r.job_id, []);
+                reportesPorTrabajo.get(r.job_id).push({
+                    id: r.id,
+                    tipo: r.report_type,
+                    descripcion: r.description,
+                    reportado_por: nombres.get(r.reported_by) || "Usuario desconocido",
+                    fecha: r.created_at,
+                });
+            }
+
             setTrabajos(
                 (data ?? []).map((t) => ({
                     ...t,
                     completed_by_name: t.completed_by ? nombres.get(t.completed_by) || "Usuario desconocido" : null,
+                    reportes: reportesPorTrabajo.get(t.id) ?? [],
                 }))
             );
             setCargando(false);
@@ -163,7 +193,7 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
                 </div>
             ) : (
                 <>
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
                         <StatCard
                             label="Restauraciones"
                             value={reporte.totalRestauraciones}
@@ -187,6 +217,12 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
                             value={reporte.totalTrabajos}
                             sub="finalizados"
                             color="gray"
+                        />
+                        <StatCard
+                            label="Con error / falla"
+                            value={reporte.totalConReporte}
+                            sub={`${reporte.totalConError} error · ${reporte.totalConFalla} falla`}
+                            color="red"
                         />
                     </div>
 
@@ -300,13 +336,41 @@ function GruposSeccion({ titulo, badgeClass, grupos, grupoAbierto, setGrupoAbier
                                         </thead>
                                         <tbody>
                                             {grupo.trabajos.map((t) => (
-                                                <tr key={t.id} className="border-t border-gray-50 hover:bg-gray-50/80">
-                                                    <td className="py-2.5 px-2 font-medium text-gray-800">{t.patient_name}</td>
-                                                    <td className="py-2.5 px-2 text-gray-700">{t.piezas}</td>
-                                                    <td className="py-2.5 px-2 text-gray-600 hidden sm:table-cell">{t.doctor}</td>
-                                                    <td className="py-2.5 px-2 text-gray-700 font-medium">{t.finalizado_por}</td>
-                                                    <td className="py-2.5 px-2 text-gray-500 text-xs whitespace-nowrap">{t.completed_at_fmt}</td>
-                                                </tr>
+                                                <Fragment key={t.id}>
+                                                    <tr className={`border-t border-gray-50 hover:bg-gray-50/80 ${t.reportes.length ? "bg-red-50/40" : ""}`}>
+                                                        <td className="py-2.5 px-2 font-medium text-gray-800">
+                                                            {t.patient_name}
+                                                            {t.reportes.length > 0 && (
+                                                                <span className="ml-2 text-[10px] font-bold uppercase bg-red-100 text-red-700 px-1.5 py-0.5 rounded">
+                                                                    {t.reportes.length === 1 ? ETIQUETA_REPORTE[t.reportes[0].tipo] : `${t.reportes.length} reportes`}
+                                                                </span>
+                                                            )}
+                                                        </td>
+                                                        <td className="py-2.5 px-2 text-gray-700">{t.piezas}</td>
+                                                        <td className="py-2.5 px-2 text-gray-600 hidden sm:table-cell">{t.doctor}</td>
+                                                        <td className="py-2.5 px-2 text-gray-700 font-medium">{t.finalizado_por}</td>
+                                                        <td className="py-2.5 px-2 text-gray-500 text-xs whitespace-nowrap">{t.completed_at_fmt}</td>
+                                                    </tr>
+                                                    {t.reportes.length > 0 && (
+                                                        <tr className="bg-red-50/40">
+                                                            <td colSpan={5} className="px-2 pb-3">
+                                                                <div className="space-y-1.5">
+                                                                    {t.reportes.map((r) => (
+                                                                        <div key={r.id} className="flex gap-2 text-xs bg-white border border-red-200 rounded-lg px-3 py-2">
+                                                                            <span className={`font-bold uppercase flex-shrink-0 ${r.tipo === "error" ? "text-red-700" : "text-orange-700"}`}>
+                                                                                {ETIQUETA_REPORTE[r.tipo] || r.tipo}
+                                                                            </span>
+                                                                            <span className="text-gray-800 flex-1">{r.descripcion}</span>
+                                                                            <span className="text-gray-400 whitespace-nowrap">
+                                                                                {r.reportado_por} · {new Date(r.fecha).toLocaleDateString("es-MX")}
+                                                                            </span>
+                                                                        </div>
+                                                                    ))}
+                                                                </div>
+                                                            </td>
+                                                        </tr>
+                                                    )}
+                                                </Fragment>
                                             ))}
                                         </tbody>
                                     </table>
@@ -359,6 +423,9 @@ function PorPersonaSeccion({ personas, totalTrabajos, seleccionada, onSelecciona
                             <div className="flex gap-4 mt-3 text-xs text-gray-600">
                                 <span><span className="font-bold text-gray-800 tabular-nums">{p.restauraciones}</span> piezas CEREC</span>
                                 <span><span className="font-bold text-gray-800 tabular-nums">{p.exocad}</span> EXOCAD</span>
+                                {p.conReporte > 0 && (
+                                    <span className="text-red-700"><span className="font-bold tabular-nums">{p.conReporte}</span> con error</span>
+                                )}
                             </div>
                         </button>
                     );
@@ -374,6 +441,7 @@ function StatCard({ label, value, sub, color }) {
         blue: "border-blue-200 bg-blue-50 text-blue-800",
         orange: "border-orange-200 bg-orange-50 text-orange-800",
         gray: "border-gray-200 bg-gray-50 text-gray-800",
+        red: "border-red-200 bg-red-50 text-red-800",
     };
     return (
         <div className={`rounded-2xl border p-4 ${colors[color] || colors.gray}`}>
