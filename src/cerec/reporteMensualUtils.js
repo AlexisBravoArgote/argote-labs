@@ -53,10 +53,13 @@ export function etiquetaMes(mesYYYYMM) {
     return d.toLocaleDateString("es-MX", { month: "long", year: "numeric" });
 }
 
+export const SIN_REGISTRO = "Sin registro";
+
 export function buildReporteMensual(trabajos, obtenerNombreTratamiento) {
     let totalRestauraciones = 0;
     const conteosExocad = Object.fromEntries(Object.keys(TIPOS_EXOCAD).map((k) => [k, 0]));
     const grupos = new Map();
+    const personas = new Map();
 
     const filasDetalle = [];
 
@@ -77,10 +80,26 @@ export function buildReporteMensual(trabajos, obtenerNombreTratamiento) {
             piezas: piezasStr,
             piezas_count: piezas.length,
             doctor: t.doctor || "—",
+            finalizado_por: t.completed_by_name || SIN_REGISTRO,
             completed_at: t.completed_at,
             completed_at_fmt: fecha,
         };
         filasDetalle.push(fila);
+
+        if (!personas.has(fila.finalizado_por)) {
+            personas.set(fila.finalizado_por, {
+                nombre: fila.finalizado_por,
+                totalTrabajos: 0,
+                restauraciones: 0,
+                exocad: 0,
+                trabajos: [],
+            });
+        }
+        const persona = personas.get(fila.finalizado_por);
+        persona.totalTrabajos += 1;
+        persona.trabajos.push(fila);
+        if (esRestauracion(tipo) || tipo === "otra") persona.restauraciones += contarRestauracionesEnTrabajo(t);
+        if (esExocad(tipo)) persona.exocad += 1;
 
         if (esRestauracion(tipo) || tipo === "otra") {
             totalRestauraciones += contarRestauracionesEnTrabajo(t);
@@ -122,7 +141,14 @@ export function buildReporteMensual(trabajos, obtenerNombreTratamiento) {
     const totalExocadModelos =
         (conteosExocad.modelo_ortodoncia || 0) + (conteosExocad.modelos_guarda_acetato || 0);
 
+    const porPersona = [...personas.values()].sort((a, b) => {
+        if (a.nombre === SIN_REGISTRO) return 1;
+        if (b.nombre === SIN_REGISTRO) return -1;
+        return b.totalTrabajos - a.totalTrabajos || a.nombre.localeCompare(b.nombre, "es");
+    });
+
     return {
+        porPersona,
         totalTrabajos: trabajos.length,
         totalRestauraciones,
         conteosExocad,
@@ -139,9 +165,9 @@ function filasHojaPorGrupos(grupos, unidad) {
     const rows = [];
     for (const grupo of grupos) {
         rows.push([grupo.label, `Total: ${grupo.count} ${unidad}`]);
-        rows.push(["ID paciente", "Piezas", "Doctor", "Fecha finalización"]);
+        rows.push(["ID paciente", "Piezas", "Doctor", "Finalizado por", "Fecha finalización"]);
         for (const t of grupo.trabajos) {
-            rows.push([t.patient_name, t.piezas, t.doctor, t.completed_at_fmt]);
+            rows.push([t.patient_name, t.piezas, t.doctor, t.finalizado_por, t.completed_at_fmt]);
         }
         rows.push([]);
     }
@@ -169,6 +195,24 @@ export async function exportReporteExcel(reporte, mesYYYYMM, etiquetaMesStr) {
         ...filasHojaPorGrupos(reporte.gruposExocad, "trabajos"),
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(exocadRows), "EXOCAD");
+
+    const personaRows = [
+        ["Trabajos finalizados por persona"],
+        ["Mes", etiquetaMesStr],
+        [],
+        ["Persona", "Trabajos finalizados", "Restauraciones (piezas)", "EXOCAD (trabajos)"],
+        ...reporte.porPersona.map((p) => [p.nombre, p.totalTrabajos, p.restauraciones, p.exocad]),
+        [],
+    ];
+    for (const p of reporte.porPersona) {
+        personaRows.push([p.nombre, `Total: ${p.totalTrabajos} trabajos`]);
+        personaRows.push(["Tratamiento", "ID paciente", "Piezas", "Doctor", "Fecha finalización"]);
+        for (const t of p.trabajos) {
+            personaRows.push([t.treatment_label, t.patient_name, t.piezas, t.doctor, t.completed_at_fmt]);
+        }
+        personaRows.push([]);
+    }
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(personaRows), "Por persona");
 
     XLSX.writeFile(wb, `reporte-laboratorio-${mesYYYYMM}.xlsx`);
 }

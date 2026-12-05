@@ -5,6 +5,7 @@ import {
     etiquetaMes,
     exportReporteExcel,
     rangoMes,
+    SIN_REGISTRO,
 } from "./reporteMensualUtils";
 
 function mesActual() {
@@ -19,6 +20,7 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
     const [error, setError] = useState("");
     const [exportando, setExportando] = useState(false);
     const [grupoAbierto, setGrupoAbierto] = useState(null);
+    const [persona, setPersona] = useState("");
 
     useEffect(() => {
         let cancelado = false;
@@ -31,7 +33,7 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
             const { data, error: err } = await supabase
                 .from("jobs")
                 .select(
-                    "id, treatment_type, treatment_name, patient_name, pieza, doctor, status, completed_at"
+                    "id, treatment_type, treatment_name, patient_name, pieza, doctor, status, completed_at, completed_by"
                 )
                 .eq("status", "completed")
                 .gte("completed_at", inicio)
@@ -43,9 +45,23 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
             if (err) {
                 setError(err.message);
                 setTrabajos([]);
-            } else {
-                setTrabajos(data ?? []);
+                setCargando(false);
+                return;
             }
+
+            const ids = [...new Set((data ?? []).map((t) => t.completed_by).filter(Boolean))];
+            const { data: perfiles } = ids.length
+                ? await supabase.from("profiles").select("id, full_name").in("id", ids)
+                : { data: [] };
+            if (cancelado) return;
+
+            const nombres = new Map((perfiles ?? []).map((p) => [p.id, p.full_name || "Sin nombre"]));
+            setTrabajos(
+                (data ?? []).map((t) => ({
+                    ...t,
+                    completed_by_name: t.completed_by ? nombres.get(t.completed_by) || "Usuario desconocido" : null,
+                }))
+            );
             setCargando(false);
         }
 
@@ -55,15 +71,21 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
         };
     }, [mes]);
 
-    const reporte = useMemo(
+    const reporteCompleto = useMemo(
         () => buildReporteMensual(trabajos, obtenerNombreTratamiento),
         [trabajos, obtenerNombreTratamiento]
     );
 
+    const reporte = useMemo(() => {
+        if (!persona) return reporteCompleto;
+        const filtrados = trabajos.filter((t) => (t.completed_by_name || SIN_REGISTRO) === persona);
+        return buildReporteMensual(filtrados, obtenerNombreTratamiento);
+    }, [persona, trabajos, reporteCompleto, obtenerNombreTratamiento]);
+
     async function handleExportar() {
         setExportando(true);
         try {
-            await exportReporteExcel(reporte, mes, etiquetaMes(mes));
+            await exportReporteExcel(reporte, persona ? `${mes}-${persona}` : mes, etiquetaMes(mes));
         } catch (e) {
             setError(`No se pudo exportar: ${e.message}`);
         } finally {
@@ -78,8 +100,9 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
             <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
                 <div>
                     <h2 className="text-2xl font-bold text-gray-800">Producción del mes</h2>
-                    <p className="text-sm text-gray-500 mt-1 capitalize">
-                        Trabajos finalizados en {etiqueta}
+                    <p className="text-sm text-gray-500 mt-1">
+                        Trabajos finalizados en <span className="capitalize">{etiqueta}</span>
+                        {persona && <> · por <span className="font-semibold text-gray-700">{persona}</span></>}
                     </p>
                 </div>
                 <div className="flex flex-wrap gap-3">
@@ -88,9 +111,22 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
                         <input
                             type="month"
                             value={mes}
-                            onChange={(e) => setMes(e.target.value)}
+                            onChange={(e) => { setMes(e.target.value); setPersona(""); }}
                             className="mt-1 block w-full h-10 border border-gray-200 rounded-xl px-3 text-sm bg-white"
                         />
+                    </label>
+                    <label className="text-sm font-medium text-gray-600 w-48">
+                        Finalizado por
+                        <select
+                            value={persona}
+                            onChange={(e) => { setPersona(e.target.value); setGrupoAbierto(null); }}
+                            className="mt-1 block w-full h-10 border border-gray-200 rounded-xl px-3 text-sm bg-white"
+                        >
+                            <option value="">Todos</option>
+                            {reporteCompleto.porPersona.map((p) => (
+                                <option key={p.nombre} value={p.nombre}>{p.nombre} ({p.totalTrabajos})</option>
+                            ))}
+                        </select>
                     </label>
                     <label className="text-sm font-medium text-gray-600 w-48">
                         Exportar
@@ -160,8 +196,15 @@ export default function ReporteMensualLab({ obtenerNombreTratamiento }) {
                         </div>
                     ) : (
                         <div className="space-y-6">
+                            <PorPersonaSeccion
+                                personas={reporteCompleto.porPersona}
+                                totalTrabajos={reporteCompleto.totalTrabajos}
+                                seleccionada={persona}
+                                onSeleccionar={(nombre) => { setPersona(persona === nombre ? "" : nombre); setGrupoAbierto(null); }}
+                            />
+
                             <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wide">
-                                Por tipo de tratamiento
+                                Por tipo de tratamiento{persona && ` · ${persona}`}
                             </h3>
 
                             <GruposSeccion
@@ -245,12 +288,13 @@ function GruposSeccion({ titulo, badgeClass, grupos, grupoAbierto, setGrupoAbier
 
                             {abierto && (
                                 <div className="border-t border-gray-100 px-2 pb-3 sm:px-4 sm:pb-4 overflow-x-auto">
-                                    <table className="w-full text-sm mt-2 min-w-[480px]">
+                                    <table className="w-full text-sm mt-2 min-w-[560px]">
                                         <thead>
                                             <tr className="text-left text-xs text-gray-500 uppercase">
                                                 <th className="py-2 px-2 font-semibold">ID paciente</th>
                                                 <th className="py-2 px-2 font-semibold">Piezas</th>
                                                 <th className="py-2 px-2 font-semibold hidden sm:table-cell">Doctor</th>
+                                                <th className="py-2 px-2 font-semibold">Finalizado por</th>
                                                 <th className="py-2 px-2 font-semibold">Finalizado</th>
                                             </tr>
                                         </thead>
@@ -260,6 +304,7 @@ function GruposSeccion({ titulo, badgeClass, grupos, grupoAbierto, setGrupoAbier
                                                     <td className="py-2.5 px-2 font-medium text-gray-800">{t.patient_name}</td>
                                                     <td className="py-2.5 px-2 text-gray-700">{t.piezas}</td>
                                                     <td className="py-2.5 px-2 text-gray-600 hidden sm:table-cell">{t.doctor}</td>
+                                                    <td className="py-2.5 px-2 text-gray-700 font-medium">{t.finalizado_por}</td>
                                                     <td className="py-2.5 px-2 text-gray-500 text-xs whitespace-nowrap">{t.completed_at_fmt}</td>
                                                 </tr>
                                             ))}
@@ -271,6 +316,55 @@ function GruposSeccion({ titulo, badgeClass, grupos, grupoAbierto, setGrupoAbier
                     );
                 })}
             </div>
+        </div>
+    );
+}
+
+function PorPersonaSeccion({ personas, totalTrabajos, seleccionada, onSeleccionar }) {
+    const maximo = Math.max(1, ...personas.map((p) => p.totalTrabajos));
+    return (
+        <div>
+            <h3 className="text-sm font-bold text-gray-700 uppercase tracking-wide mb-3">
+                Finalizados por persona
+            </h3>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {personas.map((p) => {
+                    const activa = seleccionada === p.nombre;
+                    const porcentaje = Math.round((p.totalTrabajos / totalTrabajos) * 100);
+                    return (
+                        <button
+                            key={p.nombre}
+                            type="button"
+                            onClick={() => onSeleccionar(p.nombre)}
+                            className={`text-left bg-white rounded-2xl border p-4 transition-all hover:shadow-md ${activa ? "border-blue-500 ring-2 ring-blue-200" : "border-gray-200"}`}
+                        >
+                            <div className="flex items-start justify-between gap-3">
+                                <div className="flex items-center gap-3 min-w-0">
+                                    <div className="w-10 h-10 rounded-full bg-blue-100 text-blue-700 font-bold flex items-center justify-center flex-shrink-0">
+                                        {p.nombre.charAt(0).toUpperCase()}
+                                    </div>
+                                    <div className="min-w-0">
+                                        <div className="font-semibold text-gray-900 truncate">{p.nombre}</div>
+                                        <div className="text-xs text-gray-500">{porcentaje}% del mes</div>
+                                    </div>
+                                </div>
+                                <div className="text-right">
+                                    <div className="text-3xl font-bold text-blue-700 tabular-nums leading-none">{p.totalTrabajos}</div>
+                                    <div className="text-xs text-gray-500 mt-1">trabajos</div>
+                                </div>
+                            </div>
+                            <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden mt-3">
+                                <div className="h-full bg-blue-500 rounded-full" style={{ width: `${(p.totalTrabajos / maximo) * 100}%` }} />
+                            </div>
+                            <div className="flex gap-4 mt-3 text-xs text-gray-600">
+                                <span><span className="font-bold text-gray-800 tabular-nums">{p.restauraciones}</span> piezas CEREC</span>
+                                <span><span className="font-bold text-gray-800 tabular-nums">{p.exocad}</span> EXOCAD</span>
+                            </div>
+                        </button>
+                    );
+                })}
+            </div>
+            <p className="text-xs text-gray-400 mt-2">Toca una persona para ver solo sus trabajos.</p>
         </div>
     );
 }
