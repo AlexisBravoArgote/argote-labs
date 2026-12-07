@@ -140,17 +140,29 @@ export default function Admin({ user, onVolver }) {
         cargarTrabajos();
         cargarReportes();
 
-        // Realtime: auto-refresh when data changes
+        // Realtime: auto-refresh when data changes (ráfagas de eventos se agrupan en una sola recarga)
+        const timers = {};
+        const debounce = (clave, fn) => () => {
+            clearTimeout(timers[clave]);
+            timers[clave] = setTimeout(fn, 500);
+        };
+        const refrescarItems = debounce('items', cargarItems);
+        const refrescarMovimientos = debounce('movimientos', cargarMovimientos);
+        const refrescarTrabajos = debounce('trabajos', cargarTrabajos);
+
         const channel = supabase
             .channel('admin-realtime')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => cargarItems())
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, () => { cargarItems(); cargarMovimientos(); })
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, () => cargarTrabajos())
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_materials' }, () => cargarTrabajos())
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_laboratorista_notes' }, () => cargarTrabajos())
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, refrescarItems)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, () => { refrescarItems(); refrescarMovimientos(); })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, refrescarTrabajos)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_materials' }, refrescarTrabajos)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'job_laboratorista_notes' }, refrescarTrabajos)
             .subscribe();
 
-        return () => { supabase.removeChannel(channel); };
+        return () => {
+            Object.values(timers).forEach(clearTimeout);
+            supabase.removeChannel(channel);
+        };
     }, []);
 
     async function cargarMovimientos() {

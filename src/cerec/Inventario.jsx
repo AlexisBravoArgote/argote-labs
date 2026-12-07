@@ -16,6 +16,21 @@ const IN_FILTER_CHUNK = 80;
 const NOTAS_COLUMNS = "job_id, content, updated_at, updated_by";
 const JOBS_NOTA_COLUMNS = "id, treatment_type, treatment_name, patient_name, pieza, doctor, status, etapa, created_at, completed_at";
 
+const JOB_RELACIONES = ", job_materials(item_id, quantity, items(name, category)), job_reports(report_type)";
+
+function aplanarRelacionesTrabajo({ job_materials, job_reports, ...trabajo }) {
+    return {
+        ...trabajo,
+        materiales: (job_materials || []).map((m) => ({
+            item_id: m.item_id,
+            item_name: m.items?.name ?? m.item_id,
+            quantity: m.quantity,
+            item_category: m.items?.category ?? null,
+        })),
+        reportes: (job_reports || []).map((r) => r.report_type),
+    };
+}
+
 async function fetchInChunks(table, columns, idField, ids) {
     const rows = [];
     for (let i = 0; i < ids.length; i += IN_FILTER_CHUNK) {
@@ -475,7 +490,7 @@ export default function Inventario({
         // Cargar trabajos en proceso
         const { data: pendientes, error: errPendientes } = await supabase
             .from("jobs")
-            .select("id, treatment_type, treatment_name, patient_name, pieza, color, doctor, created_by, created_at, etapa, fecha_espera, notas_doctor, reciclado, logistics_received_at, logistics_received_by" + columnasDentaclinic)
+            .select("id, treatment_type, treatment_name, patient_name, pieza, color, doctor, created_by, created_at, etapa, fecha_espera, notas_doctor, reciclado, logistics_received_at, logistics_received_by" + columnasDentaclinic + JOB_RELACIONES)
             .eq("status", "pending")
             .neq("etapa", "nuevo")
             .order("created_at", { ascending: false });
@@ -493,84 +508,19 @@ export default function Inventario({
 
             const userMap = new Map((perfiles || []).map(p => [p.id, p.full_name || p.id]));
 
-            const trabajosConNombres = (pendientes || []).map(t => ({
-                    ...t,
-                    created_by_name: userMap.get(t.created_by) || t.created_by
-            }));
-
-            // Cargar materiales fresados para trabajos en proceso
-            const jobIds = trabajosConNombres.map(t => t.id);
-            if (jobIds.length > 0) {
-                const [{ data: materiales, error: errMateriales }, { data: reportesData, error: errReportes }] = await Promise.all([
-                    fetchInChunks("job_materials", "job_id, item_id, quantity", "job_id", jobIds),
-                    fetchInChunks("job_reports", "job_id, report_type", "job_id", jobIds),
-                ]);
-                if (errMateriales) console.error("Error cargando materiales de trabajos en proceso:", errMateriales);
-                if (errReportes) console.error("Error cargando reportes de trabajos en proceso:", errReportes);
-
-                if (!errMateriales && materiales) {
-                    const itemIds = [...new Set(materiales.map(m => m.item_id))];
-                    const { data: itemsData } = await fetchInChunks("items", "id, name, category", "id", itemIds);
-
-                    const itemMap = new Map((itemsData || []).map(i => [i.id, { name: i.name, category: i.category }]));
-
-                    // Agrupar materiales por job_id
-                    const materialesPorJob = new Map();
-                    materiales.forEach(m => {
-                        if (!materialesPorJob.has(m.job_id)) {
-                            materialesPorJob.set(m.job_id, []);
-                        }
-                        const itemInfo = itemMap.get(m.item_id) || { name: m.item_id, category: null };
-                        materialesPorJob.get(m.job_id).push({
-                            item_id: m.item_id,
-                            item_name: itemInfo.name,
-                            quantity: m.quantity,
-                            item_category: itemInfo.category
-                        });
-                    });
-
-                    // Agrupar reportes por job_id
-                    const reportesPorJob = new Map();
-                    if (!errReportes && reportesData) {
-                        reportesData.forEach(r => {
-                            if (!reportesPorJob.has(r.job_id)) {
-                                reportesPorJob.set(r.job_id, []);
-                            }
-                            reportesPorJob.get(r.job_id).push(r.report_type);
-                        });
-                    }
-
-                    // Agregar materiales y reportes a cada trabajo
-                    trabajosConNombres.forEach(t => {
-                        t.materiales = materialesPorJob.get(t.id) || [];
-                        // Verificar si ya tiene aditamento (categoría "other" o nombre contiene "aditamento")
-                        t.tieneAditamento = t.materiales.some(m => 
-                            m.item_category === "other" || 
-                            m.item_name.toLowerCase().includes("aditamento")
-                        );
-                        // Verificar si ya tiene anillas (categoría "anillas")
-                        t.tieneAnillas = t.materiales.some(m => 
-                            m.item_category === "anillas"
-                        );
-                        // Agregar reportes
-                        t.reportes = reportesPorJob.get(t.id) || [];
-                    });
-                } else {
-                    // Si no hay materiales, marcar que no tiene aditamento ni anillas
-                    trabajosConNombres.forEach(t => {
-                        t.tieneAditamento = false;
-                        t.tieneAnillas = false;
-                        t.reportes = [];
-                    });
-                }
-            } else {
-                // Si no hay trabajos, marcar que no tienen aditamento ni anillas
-                trabajosConNombres.forEach(t => {
-                    t.tieneAditamento = false;
-                    t.tieneAnillas = false;
-                    t.reportes = [];
-                });
-            }
+            const trabajosConNombres = (pendientes || []).map(t => {
+                const trabajo = aplanarRelacionesTrabajo(t);
+                return {
+                    ...trabajo,
+                    created_by_name: userMap.get(t.created_by) || t.created_by,
+                    // Verificar si ya tiene aditamento (categoría "other" o nombre contiene "aditamento")
+                    tieneAditamento: trabajo.materiales.some(m =>
+                        m.item_category === "other" ||
+                        String(m.item_name).toLowerCase().includes("aditamento")
+                    ),
+                    tieneAnillas: trabajo.materiales.some(m => m.item_category === "anillas"),
+                };
+            });
 
             pendientesLista = trabajosConNombres;
         }
@@ -578,7 +528,7 @@ export default function Inventario({
         // Cargar historial de trabajos
         const { data: historial, error: errHistorial } = await supabase
             .from("jobs")
-            .select("id, treatment_type, treatment_name, patient_name, pieza, color, doctor, status, created_by, completed_by, created_at, completed_at, etapa, fecha_espera, notas_doctor, reciclado, logistics_received_at, logistics_received_by" + columnasDentaclinic)
+            .select("id, treatment_type, treatment_name, patient_name, pieza, color, doctor, status, created_by, completed_by, created_at, completed_at, etapa, fecha_espera, notas_doctor, reciclado, logistics_received_at, logistics_received_by" + columnasDentaclinic + JOB_RELACIONES)
             .eq("status", "completed")
             .not("completed_at", "is", null)
             .order("completed_at", { ascending: false });
@@ -595,68 +545,11 @@ export default function Inventario({
 
             const userMap = new Map((perfiles || []).map(p => [p.id, p.full_name || p.id]));
 
-            const historialConNombres = (historial || []).map(t => ({
-                    ...t,
+            historialLista = (historial || []).map(t => ({
+                    ...aplanarRelacionesTrabajo(t),
                     created_by_name: userMap.get(t.created_by) || t.created_by,
                     completed_by_name: t.completed_by ? (userMap.get(t.completed_by) || t.completed_by) : null
             }));
-
-            // Cargar materiales fresados y reportes para historial
-            const jobIdsHistorial = historialConNombres.map(t => t.id);
-            if (jobIdsHistorial.length > 0) {
-                const [{ data: materiales, error: errMateriales }, { data: reportesData, error: errReportes }] = await Promise.all([
-                    fetchInChunks("job_materials", "job_id, item_id, quantity", "job_id", jobIdsHistorial),
-                    fetchInChunks("job_reports", "job_id, report_type", "job_id", jobIdsHistorial),
-                ]);
-                if (errMateriales) console.error("Error cargando materiales del historial:", errMateriales);
-                if (errReportes) console.error("Error cargando reportes del historial:", errReportes);
-
-                if (!errMateriales && materiales) {
-                    const itemIds = [...new Set(materiales.map(m => m.item_id))];
-                    const { data: itemsData } = await fetchInChunks("items", "id, name, category", "id", itemIds);
-
-                    const itemMap = new Map((itemsData || []).map(i => [i.id, { name: i.name, category: i.category }]));
-
-                    // Agrupar materiales por job_id
-                    const materialesPorJob = new Map();
-                    materiales.forEach(m => {
-                        if (!materialesPorJob.has(m.job_id)) {
-                            materialesPorJob.set(m.job_id, []);
-                        }
-                        const itemInfo = itemMap.get(m.item_id) || { name: m.item_id, category: null };
-                        materialesPorJob.get(m.job_id).push({
-                            item_id: m.item_id,
-                            item_name: itemInfo.name,
-                            quantity: m.quantity,
-                            item_category: itemInfo.category
-                        });
-                    });
-
-                    // Agrupar reportes por job_id
-                    const reportesPorJob = new Map();
-                    if (!errReportes && reportesData) {
-                        reportesData.forEach(r => {
-                            if (!reportesPorJob.has(r.job_id)) {
-                                reportesPorJob.set(r.job_id, []);
-                            }
-                            reportesPorJob.get(r.job_id).push(r.report_type);
-                        });
-                    }
-
-                    // Agregar materiales y reportes a cada trabajo
-                    historialConNombres.forEach(t => {
-                        t.materiales = materialesPorJob.get(t.id) || [];
-                        t.reportes = reportesPorJob.get(t.id) || [];
-                    });
-                } else {
-                    historialConNombres.forEach(t => {
-                        t.materiales = [];
-                        t.reportes = [];
-                    });
-                }
-            }
-
-            historialLista = historialConNombres;
         }
 
         const allJobIds = [...new Set([...nuevosLista, ...pendientesLista, ...historialLista].map((t) => t.id))];
@@ -942,18 +835,29 @@ export default function Inventario({
     useEffect(() => {
         cargar();
 
-        // Varios eventos seguidos (insert del trabajo + materiales) se agrupan en una sola recarga.
-        let timerTrabajos = null;
-        function refrescarTrabajos() {
-            clearTimeout(timerTrabajos);
-            timerTrabajos = setTimeout(() => cargarTrabajos({ silent: true }), 300);
+        // Varios eventos seguidos (insert del trabajo + materiales + movimientos) se agrupan en una sola recarga.
+        let timerRecarga = null;
+        let recargaCompleta = false;
+        let ultimaRecarga = Date.now();
+        function programarRecarga(completa) {
+            recargaCompleta = recargaCompleta || completa;
+            clearTimeout(timerRecarga);
+            timerRecarga = setTimeout(() => {
+                const completaAhora = recargaCompleta;
+                recargaCompleta = false;
+                ultimaRecarga = Date.now();
+                if (completaAhora) cargar({ silent: true });
+                else cargarTrabajos({ silent: true });
+            }, 500);
         }
+        const refrescarTrabajos = () => programarRecarga(false);
+        const refrescarTodo = () => programarRecarga(true);
 
         let conectadoAntes = false;
         const channel = supabase
             .channel('inventario-realtime')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => cargar({ silent: true }))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, () => cargar({ silent: true }))
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, refrescarTodo)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, refrescarTodo)
             .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, refrescarTrabajos)
             .on('postgres_changes', { event: '*', schema: 'public', table: 'job_materials' }, refrescarTrabajos)
             .on('postgres_changes', { event: '*', schema: 'public', table: 'job_laboratorista_notes' }, refrescarTrabajos)
@@ -964,18 +868,19 @@ export default function Inventario({
                 conectadoAntes = true;
             });
 
+        // Alternar con exocad dispara esto muchas veces al día; cada recarga cuesta peticiones y logs en Supabase.
         function alVolverALaPestana() {
-            if (document.visibilityState === 'visible') refrescarTrabajos();
+            if (document.visibilityState === 'visible' && Date.now() - ultimaRecarga > 2 * 60 * 1000) refrescarTrabajos();
         }
         document.addEventListener('visibilitychange', alVolverALaPestana);
 
         // Respaldo por si algún evento realtime no llega.
         const intervalo = setInterval(() => {
-            if (document.visibilityState === 'visible') cargarTrabajos({ silent: true });
-        }, 60000);
+            if (document.visibilityState === 'visible' && Date.now() - ultimaRecarga > 4 * 60 * 1000) refrescarTrabajos();
+        }, 5 * 60 * 1000);
 
         return () => {
-            clearTimeout(timerTrabajos);
+            clearTimeout(timerRecarga);
             clearInterval(intervalo);
             document.removeEventListener('visibilitychange', alVolverALaPestana);
             supabase.removeChannel(channel);

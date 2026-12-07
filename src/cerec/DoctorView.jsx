@@ -173,14 +173,25 @@ export default function DoctorView({ user, perfil, esAsistenteDental = false }) 
         cargarInventario();
 
         // Realtime: actualizar sin pantallas de carga (evita “colgado” al volver de otra pestaña)
+        const timers = {};
+        const debounce = (clave, fn) => () => {
+            clearTimeout(timers[clave]);
+            timers[clave] = setTimeout(fn, 500);
+        };
+        const refrescarTrabajos = debounce('trabajos', () => cargarTrabajos({ silent: true }));
+        const refrescarInventario = debounce('inventario', () => cargarInventario({ silent: true }));
+
         const channel = supabase
             .channel('doctor-realtime')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs' }, () => cargarTrabajos({ silent: true }))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => cargarInventario({ silent: true }))
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, () => cargarInventario({ silent: true }))
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'jobs', filter: `created_by=eq.${user.id}` }, refrescarTrabajos)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, refrescarInventario)
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, refrescarInventario)
             .subscribe();
 
-        return () => { supabase.removeChannel(channel); };
+        return () => {
+            Object.values(timers).forEach(clearTimeout);
+            supabase.removeChannel(channel);
+        };
     }, [user?.id]);
 
     function errorPareceAuth(err) {
